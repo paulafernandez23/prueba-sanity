@@ -1,0 +1,112 @@
+# ============================================================
+#  UFC News — Deploy automático a Firebase Hosting
+#  Trigger: repository_dispatch con event_type: "sanity-publish"
+#
+#  Para activarlo desde Sanity Webhook:
+#  curl -X POST \
+#    -H "Authorization: token $GITHUB_PAT" \
+#    -H "Accept: application/vnd.github.v3+json" \
+#    https://api.github.com/repos/TU_USUARIO/TU_REPO/dispatches \
+#    -d '{"event_type":"sanity-publish","client_payload":{"sanity_dataset":"production"}}'
+# ============================================================
+
+name: 🚀 Deploy UFC News a Firebase Hosting
+
+on:
+  # Activado por Sanity Webhook vía GitHub API
+  repository_dispatch:
+    types: [sanity-publish]
+
+  # También permite lanzarlo manualmente desde la UI de GitHub
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Entorno de deploy'
+        required: true
+        default: 'production'
+        type: choice
+        options: [production, preview]
+
+# Evita deploys simultáneos
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '20'
+
+jobs:
+  # ── Job 1: Build ──────────────────────────────────────────────
+  build:
+    name: 🔨 Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: 📦 Instalar dependencias
+        run: npm ci
+
+      - name: 🔑 Crear variables de entorno
+        run: |
+          cat > .env.production << EOF
+          VITE_SANITY_PROJECT_ID=${{ secrets.VITE_SANITY_PROJECT_ID }}
+          VITE_SANITY_DATASET=${{ secrets.VITE_SANITY_DATASET }}
+          VITE_SANITY_API_VERSION=${{ secrets.VITE_SANITY_API_VERSION }}
+          VITE_SITE_URL=${{ secrets.VITE_SITE_URL }}
+          VITE_TWITTER_HANDLE=${{ secrets.VITE_TWITTER_HANDLE }}
+          EOF
+
+      - name: 🏗️ Build de producción
+        run: npm run build
+
+      - name: 📤 Subir artefacto de build
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 1
+
+  # ── Job 2: Deploy ─────────────────────────────────────────────
+  deploy:
+    name: 🔥 Deploy a Firebase Hosting
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: ${{ secrets.VITE_SITE_URL }}
+
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v4
+
+      - name: 📥 Descargar artefacto de build
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: 🔥 Deploy a Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+          projectId: ${{ secrets.FIREBASE_PROJECT_ID }}
+
+      - name: ✅ Notificación de éxito
+        if: success()
+        run: |
+          echo "🚀 Deploy completado con éxito"
+          echo "🌐 URL: ${{ secrets.VITE_SITE_URL }}"
+          echo "📅 Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "📰 Trigger: ${{ github.event_name }} / ${{ github.event.action }}"
